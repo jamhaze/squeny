@@ -1,40 +1,17 @@
+use thiserror::Error;
 use std::array::TryFromSliceError;
 use std::collections::HashMap;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
-use std::fs;
-use std::fmt;
-use std::str::Utf8Error;
-use clap::Parser;
 
-#[derive(Parser, Debug)]
-#[command(
-    version, 
-    about = "This is a command line tool for compressing and decompressing a plain text file", 
-    long_about = None
-)]
-pub struct Config {
-    #[arg(
-        short,
-        long,
-        help = "Specify decode mode to decompress a previously compressed file",
-    )]
-    decode: bool,
+#[derive(Debug, Error)]
+pub enum CodecError {
+    #[error("File cannot be empty")]
+    FileEmpty,
 
-    #[arg(
-        short = 'f',
-        long, 
-        help = "Enter the path to the file which should be compressed/decompressed",
-    )]
-    input_file_path: String,
-
-    #[arg(
-        short,
-        long, 
-        help = "Enter the path to the compressed/decompressed output file",
-    )]
-    output_file_path: String,
-} 
+    #[error(transparent)]
+    TryFromSlice(#[from] TryFromSliceError),
+}
 
 /*
 Node is a recursive data type because each Node can hold up to two child Nodes inside itself.
@@ -60,69 +37,13 @@ impl Node {
     }
 }
 
-pub enum GcompError {
-    Io(std::io::Error),
-    Utf8(Utf8Error),
-    FileEmpty,
-    TryFromSlice(TryFromSliceError)
-}
-
-impl From<std::io::Error> for GcompError {
-    fn from(error: std::io::Error) -> Self {
-        GcompError::Io(error)
-    }
-}
-
-impl From<Utf8Error> for GcompError {
-    fn from(error: Utf8Error) -> Self {
-        GcompError::Utf8(error)
-    }
-}
-
-impl From<TryFromSliceError> for GcompError {
-    fn from(error: TryFromSliceError) -> Self {
-        GcompError::TryFromSlice(error)
-    }
-}
-
-impl fmt::Display for GcompError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            GcompError::Io(e) => write!(f, "Error: {e}"),
-            GcompError::Utf8(e) => write!(f, "Error: {e}"),
-            GcompError::FileEmpty => write!(f, "Error: File cannot be empty"),
-            GcompError::TryFromSlice(e) => write!(f, "Error: {e}"),
-        }
-    }
-}
-
-pub fn run(config: Config) -> Result<(), GcompError> {
-    if !config.decode {
-        // Read the file content to a String.  Will throw an error if the file is empty.
-        let text: String = fs::read_to_string(config.input_file_path)?;
-        if text.is_empty() {
-            return Err(GcompError::FileEmpty);
-        }
-
-        /*
-        The compress function returns a Vec containing the bytes representing the encoded text.
-        These bytes are then written to a file at output_file_path.
-        */
-        let text_as_bytes: &[u8] = text.as_bytes();
-        let compressed_data: Vec<u8> = compress(text_as_bytes);
-        fs::write(&config.output_file_path, compressed_data)?;
-    } else {
-        let compressed_data: Vec<u8> = fs::read(config.input_file_path)?;
-        let decompressed_data: Vec<u8> = decompress(compressed_data)?;
-        let text: &str = str::from_utf8(&decompressed_data[..])?;
-        fs::write(&config.output_file_path, text)?;
-    }
-
-    Ok(())
-}
 
 // Compresses the bytes from the file.
-fn compress(bytes: &[u8]) -> Vec<u8> {
+pub fn compress(bytes: &[u8]) -> Result<Vec<u8>, CodecError> {
+    if bytes.is_empty() {
+        return Err(CodecError::FileEmpty);
+    }
+
     /*
     Ordering keys is necessary because freq_map needs to be rebuilt 
     from the header data in the compressed file when decoding takes place
@@ -144,7 +65,8 @@ fn compress(bytes: &[u8]) -> Vec<u8> {
         generate_huffman_codes(base, path, &mut huffman_codes);
     }
 
-    generate_file_content(bytes, freq_map, huffman_codes)
+    let file_content: Vec<u8> = generate_file_content(bytes, freq_map, huffman_codes);
+    Ok(file_content)
 }
 
 // Calculates the frequency of each unique byte in the byte slice.
@@ -318,13 +240,13 @@ fn append_encoded_payload(file_content: &mut Vec<u8>, bytes: &[u8], huffman_code
 }
 
 // Decompress the file.
-fn decompress(compressed_data: Vec<u8>) -> Result<Vec<u8>, GcompError> {
+pub fn decompress(compressed_data: &[u8]) -> Result<Vec<u8>, CodecError> {
     let mut offset: usize = 0;
     let (unique_byte_count, total_byte_count) =
-        read_fixed_header(&compressed_data, &mut offset)?;
+        read_fixed_header(compressed_data, &mut offset)?;
 
     let freq_map: BTreeMap<u8, u32> = 
-        read_freq_map(&compressed_data, unique_byte_count, &mut offset)?;
+        read_freq_map(compressed_data, unique_byte_count, &mut offset)?;
     
     let decoded_bytes: Vec<u8> = decode_data(freq_map, total_byte_count, compressed_data, &mut offset);
     
@@ -332,7 +254,7 @@ fn decompress(compressed_data: Vec<u8>) -> Result<Vec<u8>, GcompError> {
 }
 
 // Get the unique byte count and total byte count from the file header.
-fn read_fixed_header(compressed_data: &Vec<u8>, offset: &mut usize) -> Result<(u32, u32), GcompError> {
+fn read_fixed_header(compressed_data: &[u8], offset: &mut usize) -> Result<(u32, u32), CodecError> {
     // Read the unique byte count from the header.
     let unique_byte_count_bytes: [u8; 4] = <[u8; 4]>::try_from(&compressed_data[*offset..*offset+4])?;
     let unique_byte_count: u32 = u32::from_be_bytes(unique_byte_count_bytes);
@@ -347,7 +269,7 @@ fn read_fixed_header(compressed_data: &Vec<u8>, offset: &mut usize) -> Result<(u
 }
 
 // Read freq_map from the file header.
-fn read_freq_map(compressed_data: &Vec<u8>, unique_byte_count: u32, offset: &mut usize) -> Result<BTreeMap<u8, u32>, GcompError> {
+fn read_freq_map(compressed_data: &[u8], unique_byte_count: u32, offset: &mut usize) -> Result<BTreeMap<u8, u32>, CodecError> {
     let mut freq_map: BTreeMap<u8, u32> = BTreeMap::new();
     let mut i: u32 = 0;
     while i < unique_byte_count {
@@ -363,7 +285,7 @@ fn read_freq_map(compressed_data: &Vec<u8>, unique_byte_count: u32, offset: &mut
     Ok(freq_map)
 }
 
-fn decode_data(freq_map: BTreeMap<u8, u32>, total_byte_count: u32, compressed_data: Vec<u8>, offset: &mut usize) -> Vec<u8> {
+fn decode_data(freq_map: BTreeMap<u8, u32>, total_byte_count: u32, compressed_data: &[u8], offset: &mut usize) -> Vec<u8> {
     /*
     If there is only one unique byte, add that byte to decoded_bytes freq times.
     Else, re-build the Huffman tree to decode the compressed data.
