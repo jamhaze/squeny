@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Squeny</title>
+  </head>
+  <body>
+    <main>
+      <h1>Squeny</h1>
+      <p>Compress or decompress a file in your browser.</p>
+
+      <form id="squeny-form">
+        <label for="mode">Action</label>
+        <select id="mode" name="mode">
+          <option value="compress">Compress</option>
+          <option value="decompress">Decompress</option>
+        </select>
+
+        <label for="input-file">Choose a file</label>
+        <input id="input-file" name="file" type="file" required />
+
+        <button type="submit">Process file</button>
+      </form>
+
+      <p id="status" role="status" aria-live="polite"></p>
+      <a id="download-link" hidden>Download result</a>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
